@@ -23,6 +23,10 @@ function App() {
   // user id on every render, so a session switch can never reuse a stale result.
   const [verifiedAdminId, setVerifiedAdminId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // Set when the admin check itself failed (network, expired token). The session is kept
+  // so a transient error does not sign a real admin out; the user can retry.
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -41,37 +45,61 @@ function App() {
   // storage, or a session switched by another sign-in. Non-admins are signed out.
   const userId = session?.user.id ?? null;
   useEffect(() => {
+    setCheckError(null);
     if (!userId) {
       setVerifiedAdminId(null);
       return;
     }
     let cancelled = false;
     (async () => {
-      let admin: boolean | null = null;
+      let admin: boolean;
       try {
         admin = await isAdminUser(userId);
-      } catch {
-        admin = null; // query failed (network, expired token)
+      } catch (err: any) {
+        // Query failed (network, expired token): keep the session and offer a retry.
+        if (!cancelled) setCheckError(err?.message || 'Bilinmeyen hata');
+        return;
       }
       if (cancelled) return;
-      if (admin === true) {
+      if (admin) {
         setVerifiedAdminId(userId);
         return;
       }
-      toast.error(
-        admin === false
-          ? 'Erişim reddedildi. Admin yetkiniz yok.'
-          : 'Yetki kontrolü başarısız. Lütfen tekrar deneyin.',
-      );
-      // Local scope only: a failed check must not revoke this admin's sessions on other devices.
+      toast.error('Erişim reddedildi. Admin yetkiniz yok.');
+      // Local scope only: signing out must not revoke this user's sessions on other devices.
       await supabase.auth.signOut({ scope: 'local' });
     })();
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, checkAttempt]);
 
   const authed = session !== null && userId !== null && verifiedAdminId === userId;
+
+  if (session && !authed && checkError) {
+    return (
+      <div className="flex items-center justify-center h-screen bg-slate-900 text-white">
+        <div className="max-w-md p-6 bg-slate-800 border border-slate-700 rounded-lg text-center">
+          <p className="font-medium mb-2">Yetki kontrolü başarısız.</p>
+          <p className="text-sm text-red-400 mb-4 break-words">{checkError}</p>
+          <div className="flex justify-center gap-2">
+            <button
+              onClick={() => setCheckAttempt(n => n + 1)}
+              className="px-4 py-1.5 text-sm bg-blue-600 hover:bg-blue-700 text-white rounded transition-colors"
+            >
+              Tekrar dene
+            </button>
+            <button
+              onClick={() => supabase.auth.signOut({ scope: 'local' })}
+              className="px-4 py-1.5 text-sm bg-slate-600 hover:bg-slate-500 text-white rounded transition-colors"
+            >
+              Çıkış yap
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (loading || (session && !authed)) {
     return (

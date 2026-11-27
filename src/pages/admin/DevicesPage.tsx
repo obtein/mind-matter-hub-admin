@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { formatDistanceToNow } from 'date-fns';
 import { RefreshCw } from 'lucide-react';
+import QueryError from '@/components/QueryError';
+import { parseDate } from '@/lib/date';
 
 interface DeviceHeartbeat {
   id: string;
@@ -10,16 +12,26 @@ interface DeviceHeartbeat {
   app_version: string | null;
   platform: string | null;
   os_info: string | null;
-  last_seen_at: string;
+  last_seen_at: string | null;
 }
 
-function isOnline(lastSeen: string): boolean {
-  const diff = Date.now() - new Date(lastSeen).getTime();
-  return diff < 5 * 60 * 1000; // 5 minutes
+const ONLINE_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutes
+
+// last_seen_at comes from the device's clock, which can be ahead of or behind this
+// computer's clock. A timestamp in the future is treated as "now".
+function seenAt(lastSeen: string | null): Date | null {
+  const date = parseDate(lastSeen);
+  if (!date) return null;
+  return date.getTime() > Date.now() ? new Date() : date;
+}
+
+function isOnline(seen: Date | null): boolean {
+  if (!seen) return false;
+  return Date.now() - seen.getTime() < ONLINE_THRESHOLD_MS;
 }
 
 export default function DevicesPage() {
-  const { data: devices, isLoading, refetch, dataUpdatedAt } = useQuery({
+  const { data: devices, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ['device_heartbeats'],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -49,8 +61,13 @@ export default function DevicesPage() {
           Son güncelleme: {new Date(dataUpdatedAt).toLocaleTimeString()}
         </p>
       )}
+      <p className="text-xs text-slate-500 mb-3">
+        Çevrimiçi: son 10 dakika içinde sinyal gönderen cihaz. Süre cihazın saatine göre hesaplanır; saat farkı olabilir.
+      </p>
       {isLoading ? (
         <p className="text-slate-400">Cihazlar yükleniyor...</p>
+      ) : isError ? (
+        <QueryError title="Cihazlar yüklenemedi" error={error} onRetry={() => refetch()} />
       ) : !devices?.length ? (
         <p className="text-slate-400">Cihaz bulunamadı.</p>
       ) : (
@@ -63,12 +80,13 @@ export default function DevicesPage() {
                 <th className="px-4 py-3">Platform</th>
                 <th className="px-4 py-3">İşletim Sistemi</th>
                 <th className="px-4 py-3">Son Görülme</th>
-                <th className="px-4 py-3">Durum</th>
+                <th className="px-4 py-3" title="Cihaz saatine göre, 10 dakika eşiği">Durum (≈10 dk)</th>
               </tr>
             </thead>
             <tbody>
               {devices.map(device => {
-                const online = isOnline(device.last_seen_at);
+                const seen = seenAt(device.last_seen_at);
+                const online = isOnline(seen);
                 return (
                   <tr key={device.id} className="border-b border-slate-700 hover:bg-slate-800/50">
                     <td className="px-4 py-3 text-white">{device.user_email || device.user_id}</td>
@@ -76,7 +94,7 @@ export default function DevicesPage() {
                     <td className="px-4 py-3 text-slate-300">{device.platform || '-'}</td>
                     <td className="px-4 py-3 text-slate-300">{device.os_info || '-'}</td>
                     <td className="px-4 py-3 text-slate-300">
-                      {formatDistanceToNow(new Date(device.last_seen_at), { addSuffix: true })}
+                      {seen ? formatDistanceToNow(seen, { addSuffix: true }) : '—'}
                     </td>
                     <td className="px-4 py-3">
                       <span

@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { format } from 'date-fns';
+import QueryError from '@/components/QueryError';
+import { formatDate, localDayStartIso } from '@/lib/date';
 
 interface AppLog {
   id: string;
@@ -22,7 +23,7 @@ export default function LogsPage() {
   const [dateTo, setDateTo] = useState('');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
-  const { data: logs, isLoading, refetch } = useQuery({
+  const { data: logs, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['app_logs', levelFilter, emailFilter, dateFrom, dateTo],
     queryFn: async () => {
       let query = supabase
@@ -37,11 +38,14 @@ export default function LogsPage() {
       if (emailFilter.trim()) {
         query = query.ilike('user_email', `%${emailFilter.trim()}%`);
       }
-      if (dateFrom) {
-        query = query.gte('created_at', dateFrom + 'T00:00:00');
+      // Dates are the admin's local days: from local 00:00 up to (not including) 00:00 of the next day.
+      const fromIso = dateFrom ? localDayStartIso(dateFrom) : null;
+      const toIso = dateTo ? localDayStartIso(dateTo, 1) : null;
+      if (fromIso) {
+        query = query.gte('created_at', fromIso);
       }
-      if (dateTo) {
-        query = query.lte('created_at', dateTo + 'T23:59:59');
+      if (toIso) {
+        query = query.lt('created_at', toIso);
       }
 
       const { data, error } = await query;
@@ -99,6 +103,8 @@ export default function LogsPage() {
 
       {isLoading ? (
         <p className="text-slate-400">Loglar yükleniyor...</p>
+      ) : isError ? (
+        <QueryError title="Loglar yüklenemedi" error={error} onRetry={() => refetch()} />
       ) : !logs?.length ? (
         <p className="text-slate-400">Log bulunamadı.</p>
       ) : (
@@ -116,14 +122,13 @@ export default function LogsPage() {
             </thead>
             <tbody>
               {logs.map(log => (
-                <>
+                <Fragment key={log.id}>
                   <tr
-                    key={log.id}
                     className="border-b border-slate-700 hover:bg-slate-800/50 cursor-pointer"
                     onClick={() => setExpandedLogId(expandedLogId === log.id ? null : log.id)}
                   >
                     <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
-                      {format(new Date(log.created_at), 'yyyy-MM-dd HH:mm:ss')}
+                      {formatDate(log.created_at)}
                     </td>
                     <td className="px-4 py-3 text-slate-300">{log.user_email || log.user_id || '-'}</td>
                     <td className="px-4 py-3">
@@ -146,7 +151,7 @@ export default function LogsPage() {
                     <td className="px-4 py-3 text-slate-300">{log.app_version || '-'}</td>
                   </tr>
                   {expandedLogId === log.id && log.context && (
-                    <tr key={`${log.id}-expanded`} className="border-b border-slate-700 bg-slate-800/80">
+                    <tr className="border-b border-slate-700 bg-slate-800/80">
                       <td colSpan={6} className="px-4 py-3">
                         <pre className="text-xs text-slate-300 whitespace-pre-wrap overflow-x-auto bg-slate-900 p-3 rounded max-h-64 overflow-y-auto">
                           {JSON.stringify(log.context, null, 2)}
@@ -154,7 +159,7 @@ export default function LogsPage() {
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>
